@@ -41,40 +41,74 @@ discovery (which skips the production bootstrap checks that cannot be satisfied
 on Platform.sh), points `path.data`/`path.logs` at the mounts, and disables the
 bundled security plugin.
 
-## opensearch-knn native libraries (important)
+## opensearch-knn native libraries (important — read this)
 
-The `opensearch-knn` plugin ships native JNI libraries (faiss, nmslib, SIMD) in
-`plugins/opensearch-knn/lib/`. Two things make them fail to load out of the box
-when running OpenSearch as an app:
+> **TL;DR** — `opensearch-knn` looks installed and healthy, then crashes the
+> whole node with `UnsatisfiedLinkError` the first time anyone runs a vector
+> search. The fix is one line: put the plugin's library folder on
+> `LD_LIBRARY_PATH` (done in the `start` command). The native libraries are
+> **not** missing — the JVM just isn't told where to find them.
 
-1. That directory is **not** on the JVM `java.library.path` (default is only
-   `/usr/java/packages/lib:/usr/lib64:/lib64:/lib:/usr/lib`).
-2. The libraries' baked-in `RPATH` points at the build machine's temp dir
-   (`/tmp/.../k-NN/jni/build/release`), which does not exist at runtime, so the
-   transitive dependency `libopensearchknn_util.so` can't be resolved either.
+### Symptom
 
-The result is a **fatal** `UnsatisfiedLinkError: no opensearchknn_faiss_avx2 in
-java.library.path` that crashes the whole node the instant a `knn_vector`
-segment is built or searched — so knn *looks* fine (plugin listed, indices
-create) but kills OpenSearch as soon as it is actually used.
-
-The fix is in the `start` command: it exports
+The node dies with a **fatal** error the instant a `knn_vector` index is built
+or searched with the `faiss` (or `nmslib`) engine:
 
 ```
-LD_LIBRARY_PATH=$OPENSEARCH_HOME/plugins/opensearch-knn/lib:$LD_LIBRARY_PATH
+java.lang.UnsatisfiedLinkError: no opensearchknn_faiss_avx2 in java.library.path:
+  /usr/java/packages/lib:/usr/lib64:/lib64:/lib:/usr/lib
 ```
 
-The JVM derives `java.library.path` from `LD_LIBRARY_PATH`, so this makes
-`System.loadLibrary()` find the libraries *and* lets the dynamic linker resolve
-their transitive dependencies. The native `.so` files are **all present** in the
-official OpenSearch bundle (unlike the Maven-published plugin zip in
-[k-NN#2643](https://github.com/opensearch-project/k-NN/issues/2643), which is
-missing them) — so nothing needs to be downloaded manually; only the path needs
-to be set.
+This is deceptive: the plugin shows up in `_cat/plugins`, indices create
+successfully, and the `lucene` engine works — so everything *looks* fine until
+the native engine is actually used in anger.
 
-`tests/knn-smoke.sh` is a functional regression test that actually builds and
-searches a vector index per engine, so it catches this class of failure (a
-plain `_cat/plugins` check does not). Run it after any version bump.
+### Cause (plain language)
+
+The fast vector math in knn is done by native C/C++ libraries (the `.so` files
+in `plugins/opensearch-knn/lib/`), which Java loads at search time. Those files
+are present and complete, but the runtime can't locate them, for two reasons:
+
+1. **The folder they live in isn't on the JVM's library search path.** Java only
+   searches `java.library.path`, whose default (above) does not include the
+   plugin's `lib/` directory.
+2. **The libraries' own built-in search hint points nowhere useful.** Each `.so`
+   carries a compiled-in `RPATH` (a "look here for my dependencies" hint), but
+   it points at a temporary folder on the *build* machine
+   (`/tmp/.../k-NN/jni/build/release`) that does not exist at runtime — so even
+   the inter-library dependency (`libopensearchknn_util.so`) can't be resolved.
+
+> Note: this is **not** the same as
+> [k-NN#2643](https://github.com/opensearch-project/k-NN/issues/2643), where the
+> Maven-published plugin zip was actually *missing* the `.so` files. In the
+> official OpenSearch distribution the files are all there; only the search path
+> needs fixing. Nothing has to be downloaded manually.
+
+### Fix
+
+The `start` command exports:
+
+```sh
+export LD_LIBRARY_PATH="$OPENSEARCH_HOME/plugins/opensearch-knn/lib:$LD_LIBRARY_PATH"
+```
+
+The JVM builds `java.library.path` from `LD_LIBRARY_PATH`, so this single setting
+fixes **both** problems at once: Java can now find the library by name, and the
+dynamic linker can resolve that library's own dependencies.
+
+### How to verify (don't trust `_cat/plugins`)
+
+A plugin-list check is not enough — it passes even when knn is broken. Use the
+included functional test, which builds and searches a real vector index per
+engine and asserts that results come back:
+
+```sh
+# from your machine, against the deployed app:
+upsun ssh -- 'bash -s' < tests/knn-smoke.sh
+```
+
+It exits non-zero on failure, so run it after any version bump or base-image
+change.
 
 ## Resource requirements
 
