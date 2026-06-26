@@ -1,0 +1,16 @@
+# Expose the OpenSearch HTTP API at the project's default domain.
+"https://{default}/":
+  type: upstream
+  upstream: "opensearch:http"
+  # The OpenSearch REST API is exposed as-is at the root; tune cache as needed.
+  cache:
+    enabled: false
+  tls:
+    strict_transport_security:
+      enabled: true
+      include_subdomains: true
+      preload: true
+
+"http://{default}/":
+  type: redirect
+  to: "https://{default}/"

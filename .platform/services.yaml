@@ -1,0 +1,2 @@
+# No managed services are used: OpenSearch runs as the application itself
+# (see .platform.app.yaml). This file is intentionally left empty.

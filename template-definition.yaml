@@ -1,0 +1,41 @@
+# Platform.sh Project Initialization Template
+#
+# This file defines settings and workflow modifications that allow a git
+# repository to be deployed to Platform.sh and its white-label partners. A
+# project template can be a fully functioning ready-made application or a
+# quick-start point for custom development work.
+
+# The schema is versioned so that we can establish code paths differently in the future if we need to change this.
+version: 1
+
+# Templates are a small amount of information supporting a template URL.
+# Each template is selectable at the project-creation step.
+info:
+  # Unique machine name, prefaced by a vendor or organization identifier.
+  id: vrobert78/platformsh-opensearch-as-an-app
+  # The human-readable name of the template. This is how the template will be named in the user interface.
+  name: OpenSearch-as-an-app
+  # Human-readable descriptive text for the template. Supports limited HTML.
+  description: |
+    A Platform.sh template for OpenSearch 3 running as an app (not a managed
+    service), with the analysis-icu and analysis-phonetic plugins installed and
+    the bundled neural-search and opensearch-knn plugins enabled.
+  # A list of tags associated with the template.
+  tags:
+    - Java
+    - OpenSearch
+    - Search
+  # Additional notes displayed in the template's detail view.
+  notes:
+    - heading: "Apps & Services"
+      content: "Java 21<br/>OpenSearch 3.7<br/>"
+    - heading: "Plugins"
+      content: "analysis-icu, analysis-phonetic (installed)<br/>neural-search, opensearch-knn (bundled)<br/>"
+
+# This key describes the initialization call made to the master environment at
+# project creation time.
+initialize:
+  repository: https://github.com/vrobert78/platformsh-opensearch-as-an-app.git@main
+  config: null
+  files: []
+  profile: OpenSearch-as-an-app

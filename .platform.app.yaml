@@ -1,0 +1,133 @@
+# OpenSearch running as an application (NOT a managed service) on Platform.sh.
+#
+# This deploys the standard OpenSearch tarball distribution as your own code.
+# Platform.sh does not manage, patch or support it: it is treated as your own
+# application and you are responsible for it.
+#
+# Why run OpenSearch as an app here?
+#   The customer needs the plugins: analysis-icu, analysis-phonetic,
+#   neural-search and opensearch-knn. neural-search and opensearch-knn are
+#   already BUNDLED in the standard OpenSearch distribution, so this container
+#   ships them out of the box and side-steps the current managed-service
+#   opensearch-knn issue. analysis-icu and analysis-phonetic are "core" plugins
+#   that are not bundled, so we install them at build time below.
+
+name: opensearch
+
+# OpenSearch ships and runs against its own bundled JDK (kept below), so the
+# base container only has to provide the build tooling (wget, jq, rsync, tar).
+# A flavored Java image is the natural, well-supported choice.
+type: "java:21"
+
+# Persistent disk (in MB) shared by the writable mounts below (mostly /data).
+# OpenSearch is storage hungry: raise this to match the customer's index size.
+disk: 4096
+
+# Writable mounts. Plugins are NOT mounted: they are installed into the
+# read-only application image at build time, which is the correct place for them.
+mounts:
+  "/data":
+    source: local
+    source_path: "data"
+  "/logs":
+    source: local
+    source_path: "logs"
+  # The OpenSearch config dir is a writable mount so OpenSearch can manage its
+  # keystore and so we can drop in a computed heap size at deploy time. The
+  # baseline config is generated at build time into "config-init" and copied
+  # here on every deploy (see the deploy hook).
+  "/config":
+    source: local
+    source_path: "config"
+
+# Runtime environment. OPENSEARCH_PATH_CONF is intentionally exported in the
+# start command only (see below) and not here, because the /config mount does
+# not exist yet during the build hook where the plugins are installed.
+variables:
+  env:
+    OPENSEARCH_HOME: "/app"
+    OPENSEARCH_JAVA_HOME: "/app/jdk"
+
+web:
+  commands:
+    # OpenSearch runs in the foreground (no -d). It must listen on the port
+    # Platform.sh assigns via $PORT; network.host:0.0.0.0 is set in opensearch.yml.
+    start: |
+      export OPENSEARCH_PATH_CONF="/app/config"
+      exec ./bin/opensearch -Ehttp.port=$PORT
+
+hooks:
+  build: |
+    set -e
+    export OPENSEARCH_VERSION=3.7.0
+    TARBALL=opensearch-$OPENSEARCH_VERSION-linux-x64.tar.gz
+
+    # --- Download and verify the distribution -------------------------------
+    wget -q https://artifacts.opensearch.org/releases/bundle/opensearch/$OPENSEARCH_VERSION/$TARBALL
+    wget -q https://artifacts.opensearch.org/releases/bundle/opensearch/$OPENSEARCH_VERSION/$TARBALL.sig || true
+    wget -q https://artifacts.opensearch.org/releases/bundle/opensearch/$OPENSEARCH_VERSION/$TARBALL.sha512
+    # The published checksum file is "<sha>  <filename>"; verify it.
+    sha512sum -c $TARBALL.sha512
+
+    # --- Extract into the application root (/app) ---------------------------
+    tar -xzf $TARBALL
+    # Keep the bundled JDK: it is the exact JDK tested with this OpenSearch
+    # release (OPENSEARCH_JAVA_HOME=/app/jdk points at it).
+    mv opensearch-$OPENSEARCH_VERSION/* ./
+    rm -rf opensearch-$OPENSEARCH_VERSION $TARBALL $TARBALL.sha512 $TARBALL.sig
+
+    # --- Install the non-bundled core plugins -------------------------------
+    # opensearch-knn and neural-search are already bundled in the distribution.
+    # analysis-icu and analysis-phonetic are not, so install them now (the tool
+    # resolves the version matching this distribution automatically).
+    # Do this BEFORE renaming config/ so the plugin tool finds its config dir.
+    ./bin/opensearch-plugin install --batch analysis-icu
+    ./bin/opensearch-plugin install --batch analysis-phonetic
+
+    echo "Installed plugins:"
+    ./bin/opensearch-plugin list
+
+    # --- Prepare the baseline configuration ---------------------------------
+    # The /config mount is empty at runtime, so we stage the baseline config in
+    # config-init and rsync it into the mount on every deploy.
+    mv config config-init
+
+    cat >> config-init/opensearch.yml <<'YAML'
+
+    ######## Platform.sh "OpenSearch as an app" settings ########
+    cluster.name: opensearch-as-an-app
+    node.name: opensearch-node-1
+    # Listen on all interfaces so the Platform.sh router can reach us.
+    network.host: 0.0.0.0
+    # Single-node mode: skips the production bootstrap checks (e.g. the
+    # vm.max_map_count check) that we cannot satisfy on Platform.sh.
+    discovery.type: single-node
+    path.data: /app/data
+    path.logs: /app/logs
+    # We cannot lock memory in this environment.
+    bootstrap.memory_lock: false
+    # SECURITY: the bundled security plugin is disabled. There is NO
+    # authentication, authorization or TLS on the OpenSearch HTTP layer.
+    # Access is only reachable through the Platform.sh router/grid.
+    plugins.security.disabled: true
+    YAML
+
+  deploy: |
+    set -e
+    # Refresh the writable config mount from the baseline staged at build time.
+    rsync -a --delete --exclude='opensearch.keystore' --exclude='jvm.options.d/heap.options' config-init/ config/
+
+    # Size the JVM heap from the container's actual memory limit (~50%, capped
+    # at 31g to stay under compressed-oops). Platform.sh reports host memory to
+    # the JVM, so heap MUST be set explicitly rather than auto-detected.
+    export ENV_MEMORY_LIMIT=$(jq .info.limits.memory /run/config.json)
+    MIN_MEMORY=768
+    if [ "$ENV_MEMORY_LIMIT" -lt "$MIN_MEMORY" ]; then
+      echo "WARNING: only ${ENV_MEMORY_LIMIT}MB available. OpenSearch needs more; move to a larger plan (XL or above recommended)."
+    fi
+
+    HEAP=$(( ENV_MEMORY_LIMIT / 2 ))
+    if [ "$HEAP" -gt 31744 ]; then HEAP=31744; fi
+    mkdir -p config/jvm.options.d
+    printf -- "-Xms%sm\n-Xmx%sm\n" "$HEAP" "$HEAP" > config/jvm.options.d/heap.options
+    echo "Configured OpenSearch heap: ${HEAP}MB (of ${ENV_MEMORY_LIMIT}MB available)."
