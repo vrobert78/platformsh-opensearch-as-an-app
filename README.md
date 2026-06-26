@@ -41,6 +41,41 @@ discovery (which skips the production bootstrap checks that cannot be satisfied
 on Platform.sh), points `path.data`/`path.logs` at the mounts, and disables the
 bundled security plugin.
 
+## opensearch-knn native libraries (important)
+
+The `opensearch-knn` plugin ships native JNI libraries (faiss, nmslib, SIMD) in
+`plugins/opensearch-knn/lib/`. Two things make them fail to load out of the box
+when running OpenSearch as an app:
+
+1. That directory is **not** on the JVM `java.library.path` (default is only
+   `/usr/java/packages/lib:/usr/lib64:/lib64:/lib:/usr/lib`).
+2. The libraries' baked-in `RPATH` points at the build machine's temp dir
+   (`/tmp/.../k-NN/jni/build/release`), which does not exist at runtime, so the
+   transitive dependency `libopensearchknn_util.so` can't be resolved either.
+
+The result is a **fatal** `UnsatisfiedLinkError: no opensearchknn_faiss_avx2 in
+java.library.path` that crashes the whole node the instant a `knn_vector`
+segment is built or searched — so knn *looks* fine (plugin listed, indices
+create) but kills OpenSearch as soon as it is actually used.
+
+The fix is in the `start` command: it exports
+
+```
+LD_LIBRARY_PATH=$OPENSEARCH_HOME/plugins/opensearch-knn/lib:$LD_LIBRARY_PATH
+```
+
+The JVM derives `java.library.path` from `LD_LIBRARY_PATH`, so this makes
+`System.loadLibrary()` find the libraries *and* lets the dynamic linker resolve
+their transitive dependencies. The native `.so` files are **all present** in the
+official OpenSearch bundle (unlike the Maven-published plugin zip in
+[k-NN#2643](https://github.com/opensearch-project/k-NN/issues/2643), which is
+missing them) — so nothing needs to be downloaded manually; only the path needs
+to be set.
+
+`tests/knn-smoke.sh` is a functional regression test that actually builds and
+searches a vector index per engine, so it catches this class of failure (a
+plain `_cat/plugins` check does not). Run it after any version bump.
+
 ## Resource requirements
 
 OpenSearch needs a lot of memory. Use an **XLarge plan or larger**. If the

@@ -54,6 +54,17 @@ web:
     # Platform.sh assigns via $PORT; network.host:0.0.0.0 is set in opensearch.yml.
     start: |
       export OPENSEARCH_PATH_CONF="/app/config"
+      # opensearch-knn ships its native faiss/nmslib JNI libraries in the plugin's
+      # lib dir, but that dir is NOT on the JVM library path by default and the
+      # libraries' built-in RPATH points at a non-existent build-machine temp dir.
+      # Without this, loading the faiss engine throws
+      #   UnsatisfiedLinkError: no opensearchknn_faiss_avx2 in java.library.path
+      # which is a FATAL error that crashes the whole node the moment a knn_vector
+      # segment is built (refresh/merge) or searched. The JVM derives
+      # java.library.path from LD_LIBRARY_PATH, so exporting it here makes
+      # System.loadLibrary() find the libs AND resolves their transitive deps
+      # (e.g. libopensearchknn_util.so, libgomp.so.1).
+      export LD_LIBRARY_PATH="${OPENSEARCH_HOME}/plugins/opensearch-knn/lib:${LD_LIBRARY_PATH:-}"
       exec ./bin/opensearch -Ehttp.port=$PORT
 
 hooks:
