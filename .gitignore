@@ -1,3 +1,7 @@
 # Local Platform.sh / Upsun CLI state
 /.platform/local/
+/.upsun/
 .DS_Store
+
+# Claude Code local settings
+/.claude/
